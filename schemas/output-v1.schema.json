@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Worktree Guardian JSON envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "command", "operation_id", "status", "data", "errors", "diagnostics"],
+  "properties": {
+    "schema_version": {"const": "1"},
+    "command": {"type": "string"},
+    "operation_id": {"type": "string", "pattern": "^([a-f0-9]{32})?$"},
+    "status": {"type": "string"},
+    "data": {"type": ["object", "null"]},
+    "errors": {"type": "array", "items": {"$ref": "#/$defs/error"}},
+    "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/error"}}
+  },
+  "allOf": [
+    {"if": {"properties": {"status": {"const": "ERROR"}}}, "then": {"properties": {"data": {"type": "null"}, "errors": {"minItems": 1}}}, "else": {"properties": {"data": {"type": "object"}, "errors": {"maxItems": 0}}}},
+    {"if": {"properties": {"status": {"not": {"const": "ERROR"}}, "command": {"enum": ["list", "inspect"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/worktrees"}}}},
+    {"if": {"properties": {"status": {"not": {"const": "ERROR"}}, "command": {"const": "verify"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/verification"}}}},
+    {"if": {"properties": {"status": {"not": {"const": "ERROR"}}, "command": {"enum": ["cleanup.preview", "cleanup.execute", "operation", "restore"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/operation"}}}},
+    {"if": {"properties": {"status": {"not": {"const": "ERROR"}}, "command": {"enum": ["finish.preview", "finish.execute", "finish.operation"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/finish_operation"}}}},
+    {
+      "if": {"properties": {"status": {"const": "CONFLICT"}}},
+      "then": {"properties": {
+        "command": {"enum": ["finish.execute", "finish.operation"]},
+        "data": {"properties": {"state": {"const": "CONFLICT"}}},
+        "diagnostics": {"contains": {"properties": {"reason_code": {"const": "MERGE_CONFLICT"}}}}
+      }}
+    }
+  ],
+  "$defs": {
+    "error": {"type": "object", "additionalProperties": false, "required": ["reason_code", "message"], "properties": {"reason_code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}, "message": {"type": "string"}}},
+    "paths": {"type": ["array", "null"], "items": {"type": "string"}},
+    "oid": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"},
+    "worktree": {
+      "type": "object", "required": ["path", "branch", "head_commit", "registration", "metadata_state", "is_main", "is_linked", "locked", "prunable", "diagnostics"],
+      "properties": {
+        "path": {"type": "string"}, "branch": {"type": "string"}, "head_commit": {"type": "string"},
+        "registration": {"enum": ["NOT_CHECKED", "REGISTERED", "PRUNABLE", "INCONSISTENT"]},
+        "metadata_state": {"type": "string"}, "is_main": {"type": ["boolean", "null"]}, "is_linked": {"type": ["boolean", "null"]},
+        "locked": {"type": ["boolean", "null"]}, "prunable": {"type": ["boolean", "null"]},
+        "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/error"}}
+      }
+    },
+    "worktrees": {
+      "type": "object", "required": ["common_git_dir", "object_format", "worktrees", "file_state", "cleanup_eligibility"],
+      "properties": {"common_git_dir": {"type": "string"}, "object_format": {"enum": ["sha1", "sha256"]}, "worktrees": {"type": "array", "items": {"$ref": "#/$defs/worktree"}}, "file_state": {"const": "NOT_SCANNED"}, "cleanup_eligibility": {"const": "NOT_EVALUATED"}}
+    },
+    "verification": {
+      "type": "object", "required": ["source_commit", "target_commit", "merge_status", "evidence", "content_retention", "cleanup_eligibility"],
+      "properties": {"source_commit": {"$ref": "#/$defs/oid"}, "target_commit": {"$ref": "#/$defs/oid"}, "merge_status": {"enum": ["VERIFIED", "NOT_MERGED", "INCONCLUSIVE"]}, "evidence": {"type": "string"}, "content_retention": {"const": "NOT_EVALUATED"}, "cleanup_eligibility": {"const": "NOT_EVALUATED"}}
+    },
+    "files": {
+      "type": "object", "required": ["staged", "content_mismatch", "untracked", "ignored", "hidden_index", "submodules", "active_operations", "unsupported"],
+      "properties": {"staged": {"$ref": "#/$defs/paths"}, "content_mismatch": {"$ref": "#/$defs/paths"}, "untracked": {"$ref": "#/$defs/paths"}, "ignored": {"$ref": "#/$defs/paths"}, "hidden_index": {"$ref": "#/$defs/paths"}, "submodules": {"$ref": "#/$defs/paths"}, "active_operations": {"$ref": "#/$defs/paths"}, "unsupported": {"$ref": "#/$defs/paths"}}
+    },
+    "finish_operation": {
+      "type": "object",
+      "required": ["operation_kind", "operation_id", "state", "sequence", "created_at", "updated_at", "mode", "source_worktree", "target_worktree", "source_branch", "source_commit", "target_branch", "target_before", "current_merge_status", "post_merge_status", "merge_plan", "finish_eligible", "cleanup_eligibility_now", "reason_codes", "expected_target_after", "target_after", "merge_outcome", "cleanup_outcome", "cleanup_operation_id", "content_retention", "project_tests"],
+      "properties": {
+        "operation_kind": {"const": "FINISH"},
+        "operation_id": {"type": "string", "pattern": "^([a-f0-9]{32})?$"},
+        "state": {"enum": ["PREVIEWED", "INELIGIBLE", "INVALIDATED", "EXECUTING", "MERGING", "MERGED", "BLOCKED", "CLEANUP_LINKED", "CLEANING", "FINISHED", "PARTIAL", "NEEDS_REVIEW", "CONFLICT"]},
+        "sequence": {"type": "integer", "minimum": 0},
+        "created_at": {"type": ["string", "null"], "format": "date-time"},
+        "updated_at": {"type": ["string", "null"], "format": "date-time"},
+        "mode": {"enum": ["ff-only", "merge-commit"]},
+        "source_worktree": {"$ref": "#/$defs/worktree"},
+        "target_worktree": {"anyOf": [{"$ref": "#/$defs/worktree"}, {"type": "null"}]},
+        "source_branch": {"type": ["string", "null"], "pattern": "^refs/heads/.+"},
+        "target_branch": {"type": "string", "pattern": "^refs/heads/.+"},
+        "source_commit": {"$ref": "#/$defs/oid"},
+        "target_before": {"$ref": "#/$defs/oid"},
+        "target_after": {"$ref": "#/$defs/nullable_oid"},
+        "expected_target_after": {"$ref": "#/$defs/nullable_oid"},
+        "current_merge_status": {"enum": ["VERIFIED", "NOT_MERGED", "INCONCLUSIVE"]},
+        "post_merge_status": {"enum": ["VERIFIED", null]},
+        "merge_plan": {"enum": ["ALREADY_CONTAINED", "FAST_FORWARD", "MERGE_COMMIT_REQUIRED", "UNDETERMINED"]},
+        "finish_eligible": {"type": "boolean"},
+        "cleanup_eligibility_now": {"const": "POST_MERGE_RECHECK_REQUIRED"},
+        "reason_codes": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
+        "merge_outcome": {"enum": ["NOT_EXECUTED", "ALREADY_CONTAINED", "FAST_FORWARDED", "MERGE_COMMIT_CREATED", "CONFLICT", "UNCERTAIN"]},
+        "cleanup_outcome": {"enum": ["NOT_ATTEMPTED", "BLOCKED", "REMOVED", "UNCERTAIN"]},
+        "cleanup_operation_id": {"type": ["string", "null"], "pattern": "^[a-f0-9]{32}$"},
+        "content_retention": {"const": "NOT_EVALUATED"},
+        "project_tests": {"type": "object", "required": ["responsibility", "execution"], "properties": {"responsibility": {"const": "EXTERNAL"}, "execution": {"const": "NOT_RUN"}}}
+      },
+      "allOf": [{
+        "if": {"properties": {"state": {"const": "CONFLICT"}}},
+        "then": {"properties": {
+          "mode": {"const": "merge-commit"},
+          "finish_eligible": {"const": false},
+          "merge_outcome": {"const": "CONFLICT"},
+          "cleanup_outcome": {"const": "NOT_ATTEMPTED"},
+          "reason_codes": {"contains": {"const": "MERGE_CONFLICT"}},
+          "expected_target_after": {"type": "null"},
+          "target_after": {"type": "null"},
+          "post_merge_status": {"type": "null"},
+          "cleanup_operation_id": {"type": "null"}
+        }}
+      }]
+    },
+    "nullable_oid": {"anyOf": [{"$ref": "#/$defs/oid"}, {"type": "null"}]},
+    "operation": {
+      "type": "object", "required": ["operation_id", "state", "sequence", "created_at", "updated_at", "backup_ref", "reason_code", "eligible", "reason_codes", "worktree", "source_branch", "source_commit", "target_branch", "target_commit", "merge_status", "content_retention", "policy", "files"],
+      "properties": {
+        "operation_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "state": {"type": "string"}, "sequence": {"type": "integer", "minimum": 0},
+        "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"},
+        "backup_ref": {"type": "string"}, "reason_code": {"type": "string"}, "eligible": {"type": "boolean"}, "reason_codes": {"$ref": "#/$defs/paths"}, "worktree": {"$ref": "#/$defs/worktree"},
+        "source_branch": {"type": "string"}, "source_commit": {"$ref": "#/$defs/oid"}, "target_branch": {"type": "string"}, "target_commit": {"$ref": "#/$defs/oid"},
+        "merge_status": {"enum": ["VERIFIED", "NOT_MERGED", "INCONCLUSIVE"]}, "content_retention": {"const": "NOT_EVALUATED"}, "policy": {"type": "string"}, "files": {"$ref": "#/$defs/files"}
+      }
+    }
+  }
+}
