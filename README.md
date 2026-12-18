@@ -4,6 +4,19 @@ Worktree Guardian 是一个轻量、面向 AI Coding Agent 的 Git Worktree 生�
 
 项目目标是帮助开发者识别 Worktree、检查 Git 和文件状态、分析分支、验证合并证据、预览并执行受保护的单个 Worktree 清理，并按 Operation ID 对已经安全清理的 Worktree 进行有限恢复。
 
+## 与 Windows 常用命令的对比
+
+在 Windows 上，`git merge` 和 `git worktree remove` 由 Git for Windows 提供。PowerShell 的 `Remove-Item` 可以移除文件和目录，Git Worktree 登记仍由 Git 管理。Worktree Guardian 调用系统 Git，把合并、核验和清理串成一次预览和一次确认执行。[Git Worktree 文档](https://git-scm.com/docs/git-worktree) · [PowerShell `Remove-Item` 文档](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/remove-item)
+
+| 场景 | 直接使用 Git for Windows | 使用 Worktree Guardian |
+| --- | --- | --- |
+| 合入 `main` 并移除旧 Worktree | 在目标 Worktree 合并，自行核对目标历史和源目录状态，再运行 `git worktree remove`。 | `finish preview` 绑定源、目标和提交，`finish execute` 按同一 Operation ID 确认并复检。合并结果和清理资格均通过核验后，才移除源 Worktree，源分支保留。 |
+| 保护本地文件 | `git worktree remove` 默认检查未提交修改和常规未跟踪文件。被 `.gitignore` 忽略的 `.env` 仍可能随目录一起移除。[Git for Windows 移除实现](https://github.com/git-for-windows/git/blob/v2.55.0.windows.3/builtin/worktree.c#L1240-L1285) | 预览和清理会检查 ignored 文件。发现这类文件会报告原因并阻止清理。 |
+| 查询和恢复 | 可以自行建立备份引用，并记录原路径、分支和提交。 | 移除前建立并核验 Backup Ref。可用 `operation` 查结果，并按已确认移除的清理 ID 恢复原工作树及已提交内容。 |
+| 脚本和 Agent | 可以读取 `git worktree list --porcelain`，自行组合各命令的输出和退出码。 | `--json` 提供版本化结构、原因码和公开退出码，可区分完整成功、已合并但清理未完成，以及冲突保留现场。 |
+
+日常查看或新建 Worktree 可直接用 `git worktree list` 或 `git worktree add`。需要反复执行「合并到目标分支，再清理旧 Worktree」时，Guardian 能减少需要手动核对和编排的步骤，额外复检会增加执行时间。写操作适用范围和命令示例见下方[快速入门](#快速入门)，状态与恢复规则见 [CLI 契约](CLI_CONTRACT.md)。
+
 ## 快速入门
 
 ### 1. 下载并检查环境
