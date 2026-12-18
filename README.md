@@ -4,6 +4,86 @@ Worktree Guardian 是一个轻量、面向 AI Coding Agent 的 Git Worktree 生�
 
 项目目标是帮助开发者识别 Worktree、检查 Git 和文件状态、分析分支、验证合并证据、预览并执行受保护的单个 Worktree 清理，并按 Operation ID 对已经安全清理的 Worktree 进行有限恢复。
 
+## 快速入门
+
+### 1. 下载并检查环境
+
+从 [v0.1.0 发布页](https://github.com/WEIJIA1220/Git-worktree-workflow/releases/tag/v0.1.0) 下载 [Windows AMD64 CLI](https://github.com/WEIJIA1220/Git-worktree-workflow/releases/download/v0.1.0/wtg-windows-amd64.exe) 和 [SHA256SUMS](https://github.com/WEIJIA1220/Git-worktree-workflow/releases/download/v0.1.0/SHA256SUMS)，放在工作树之外。使用预编译版只需要 Git for Windows，无需安装 Go 或配置 AI 服务。建议使用已通过验证的 Git 2.55.0，Git 2.48.1 也通过了全量回归。
+
+在下载目录打开 PowerShell，核对 EXE 的哈希与 `SHA256SUMS` 中同名条目一致，再运行帮助。
+
+```powershell
+$wtg = (Resolve-Path .\wtg-windows-amd64.exe).Path
+Get-FileHash -Algorithm SHA256 -LiteralPath $wtg
+Get-Content -LiteralPath .\SHA256SUMS
+```
+
+```powershell
+git --version
+& $wtg --help
+```
+
+Windows 写操作要求 **build 22631、AMD64、固定本地 NTFS**。合并、清理、恢复、预览和清理 Dry Run 都受此限制。其他 Windows build 或卷可先使用只读命令。此版未提供 macOS 或 Linux 预编译包。
+
+### 2. 找到要操作的工作树
+
+把示例路径改成自己的路径。`$repo` 是仓库入口，本例使用已检出 `main` 的主工作树。`$source` 是同一仓库中待合并和清理的 Linked Worktree，须检出另一个本地分支。
+
+```powershell
+$repo = 'C:\dev\repo'
+$source = 'C:\dev\repo-feature'
+$target = 'main'
+
+& $wtg list --repo $repo
+& $wtg inspect $source --repo $repo
+```
+
+如果不知道 Source 的准确位置，先运行 `list` 并从结果复制路径。`list` 和 `inspect` 不扫描工作文件，也不会给出清理许可。
+
+### 3. 预览合并，再确认执行
+
+先运行项目自己的测试，结束 Source 和 Target 上的编辑或构建进程。Guardian 不会代你运行测试。目标本地分支必须已在**同一仓库的唯一一个工作树**中检出。预览会保存操作记录。
+
+```powershell
+$preview = & $wtg finish preview --worktree $source --target $target --repo $repo --json | ConvertFrom-Json
+$preview | ConvertTo-Json -Depth 8
+```
+
+默认模式是 `ff-only`。分支已分叉、且确实需要生成普通合并提交时，在预览命令的 `--json` 前加 `--merge-mode merge-commit`。先核对 Source、Target 及计划，确认 `status` 为 `PREVIEWED` 且 `data.finish_eligible` 为 `true`。若返回 `INELIGIBLE`，查看 `data.reason_codes`，处理后重新预览。
+
+**下面的命令会实际执行合并，并在复检通过后移除 Source Worktree 目录。** 确认准备执行后，单独运行这一段。Source 分支会保留。
+
+```powershell
+if ($preview.status -ne 'PREVIEWED' -or $preview.data.finish_eligible -ne $true -or
+    -not $preview.operation_id) {
+    throw '请先生成并核对可执行的 finish 预览。'
+}
+$finishId = $preview.operation_id
+& $wtg finish execute $finishId --confirm $finishId --repo $repo --json
+$finishExit = $LASTEXITCODE
+& $wtg operation $finishId --repo $repo --json
+"finish execute 退出码：$finishExit"
+```
+
+查看查询结果里的 `merge_outcome` 和 `cleanup_outcome`。退出码 `4` 表示旧预览已失效或已消费，需重新核对状态。退出码 `6` 需要先人工核实现场。`7` 表示合并结果已确认、清理未完成。退出码 `8` 表示冲突，先在 Target 工作树手工解决或中止，再重新预览。[完整退出码和诊断](CLI_CONTRACT.md#退出码与原因)
+
+### 4. 已合并时只清理，误清理时恢复
+
+如果 Source 已通过其他方式合并，用 `cleanup preview` 预览单独清理，具体命令见 [清理和恢复示例](#清理和恢复示例)。确认预览合格后，可以先用 `--dry-run` 复查，再用相同 ID 确认执行。
+
+用 `operation` 查询清理状态。只有 `REMOVED` 的清理记录可以交给 `restore`。从 `finish` 查询结果中取 `data.cleanup_operation_id`，作为恢复用的清理 ID。恢复依赖 Backup Ref，范围限于已经提交的内容。原分支缺失时，需要另行授权 `--rebuild-branch`。
+
+### 常用配置
+
+| 想做什么 | 在哪里设置 |
+| --- | --- |
+| 指定仓库、工作树和目标分支 | 用 `--repo PATH` 指定入口，省略时为当前目录。用 `--worktree PATH` 和 `--target LOCAL_BRANCH` 为预览指定两端。 |
+| 选择 Git | Guardian 从当前 PowerShell 的 `PATH` 查找实际的 `git.exe`。找不到时，把 Git 安装目录下包含 `git.exe` 的绝对目录（例如 `C:\Program Files\Git\cmd`）加入 `PATH`，用 `(Get-Command git.exe).Source` 检查实际路径，再用 `git --version` 确认。 |
+| 配置普通合并的提交身份 | 在 Target 工作树中用 `git var GIT_AUTHOR_IDENT` 和 `git var GIT_COMMITTER_IDENT` 检查。Guardian 从 Git 配置读取提交身份。缺少身份时，在该仓库填入自己的姓名和邮箱，例如 `git config --local user.name "你的名字"` 和 `git config --local user.email "you@example.com"`。 |
+| 给脚本或 Agent 使用 | 加 `--json`。读取 `status`、资格字段和原因码，再决定是否执行。 |
+
+若预览拒绝，先看 `data.reason_codes` 或 `errors[].reason_code`。暂存、未跟踪和 ignored 文件都可能阻止写入。即使 `git status` 干净，换行转换也可能触发拒绝。保留需要的文件，检查仓库配置和 Git 要求，再预览。
+
 ## 当前状态
 
 > `v0.1.0` 是首个公开预发行版本，采用 [MIT 许可证](LICENSE)。它支持受保护的 Worktree 合并、清理和有限恢复。写操作仅在 Windows build 22631、AMD64、固定本地 NTFS 上实测。macOS 和 Linux 尚未实机验收，写入口关闭。下载、校验和测试摘要见 [v0.1.0 发布页](https://github.com/WEIJIA1220/Git-worktree-workflow/releases/tag/v0.1.0)。
@@ -89,7 +169,9 @@ go build -mod=readonly -o wtg.exe ./cmd/wtg
 .\wtg.exe list --repo C:\dev\repo --json
 ```
 
-受保护的合并与清理示例。先查看 `finish preview` 的 `status`、`finish_eligible` 和 `reason_codes`。只有预览符合资格且准备执行时，才将返回的父 Operation ID 填入 `$finishId`。
+### 受保护的合并示例
+
+先查看 `finish preview` 的 `status`、`finish_eligible` 和 `reason_codes`。只有预览符合资格且准备执行时，才将返回的父 Operation ID 填入 `$finishId`。
 
 ```powershell
 .\wtg.exe finish preview --worktree C:\dev\repo-feature --target main --repo C:\dev\repo --json
@@ -101,15 +183,36 @@ $finishId = '替换为已核对的父 Operation ID'
 
 省略 `--merge-mode` 时使用 `ff-only`。需要普通合并提交时，在预览命令中显式加 `--merge-mode merge-commit`。`main` 是示例，目标分支必须在同仓库唯一检出。`finish execute` 可能实际合并并移除 Source。确认冲突后保留现场，退出 `8`，同仓库写命令受冲突门禁约束。人工解决或中止并核实现场后，重新预览。
 
-下面是独立的清理流程，请对另一个满足条件的 Worktree 使用。核对预览的 `status`、`eligible` 和 `reason_codes`，再替换 `$cleanupId`。
+### 清理和恢复示例
+
+沿用[快速入门](#快速入门)中的 `$wtg`、`$repo` 和 `$target`。这里以同一仓库中另一个已合并的 Linked Worktree 为例，把 `$cleanupSource` 改为实际路径。
 
 ```powershell
-.\wtg.exe cleanup preview --worktree C:\dev\repo-cleanup --target main --repo C:\dev\repo --json
-$cleanupId = '替换为已核对的清理 Operation ID'
-.\wtg.exe operation $cleanupId --repo C:\dev\repo --json
-.\wtg.exe cleanup execute $cleanupId --dry-run --repo C:\dev\repo --json
-.\wtg.exe cleanup execute $cleanupId --confirm $cleanupId --repo C:\dev\repo --json
-.\wtg.exe restore $cleanupId --confirm $cleanupId --repo C:\dev\repo --json
+$cleanupSource = 'C:\dev\repo-cleanup'
+$cleanupPreview = & $wtg cleanup preview --worktree $cleanupSource --target $target --repo $repo --json | ConvertFrom-Json
+$cleanupPreview | ConvertTo-Json -Depth 8
+```
+
+核对 `PREVIEWED` 和 `data.eligible = true`，再运行 Dry Run 检查预览是否仍有效。
+
+```powershell
+if ($cleanupPreview.status -ne 'PREVIEWED' -or $cleanupPreview.data.eligible -ne $true -or
+    -not $cleanupPreview.operation_id) {
+    throw '请先生成并核对可执行的清理预览。'
+}
+$cleanupId = $cleanupPreview.operation_id
+& $wtg cleanup execute $cleanupId --dry-run --repo $repo --json
+```
+
+**只有准备移除目录时，才执行清理。** 如果之后要恢复，在查询结果确认 `REMOVED` 后单独运行恢复命令。
+
+```powershell
+& $wtg cleanup execute $cleanupId --confirm $cleanupId --repo $repo --json
+& $wtg operation $cleanupId --repo $repo --json
+```
+
+```powershell
+& $wtg restore $cleanupId --confirm $cleanupId --repo $repo --json
 ```
 
 恢复只接受已确认 `REMOVED` 的清理记录。恢复由 `finish` 清理的 Worktree 时，使用父结果的 `cleanup_operation_id`。原分支缺失时需要单独显式授权 `--rebuild-branch`。退出 `0` 或 `VERIFIED` 单独都无法授予清理许可。
